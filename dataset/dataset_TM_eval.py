@@ -34,9 +34,10 @@ class Text2MotionDataset(data.Dataset):
             radius = 4
             fps = 20
             self.max_motion_length = 196
-            dim_pose = 263
+            #dim_pose = 263
+            dim_pose = 277
             kinematic_chain = paramUtil.t2m_kinematic_chain
-            self.meta_dir = 'checkpoints/t2m/VQVAEV3_CB1024_CMT_H1024_NRES3/meta'
+            self.meta_dir = '/home/ialzouby/MMM/output/vq/2025-10-29-18-50-51_vq_272/meta'
         elif dataset_name == 'kit':
             self.data_root = './dataset/KIT-ML'
             self.motion_dir = pjoin(self.data_root, 'new_joint_vecs')

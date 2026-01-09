@@ -11,11 +11,8 @@ import options.option_transformer as option_trans
 
 
 ##### ---- CLIP ---- #####
-clip_model, clip_preprocess = clip.load("ViT-B/32", device=torch.device('cuda'), jit=False)  # Must set jit=False for training
-clip.model.convert_weights(clip_model)  # Actually this line is unnecessary since clip by default already on float16
-clip_model.eval()
-for p in clip_model.parameters():
-    p.requires_grad = False
+# CLIP model will be loaded in __main__ to avoid loading during imports
+clip_model = None
 
 # https://github.com/openai/CLIP/issues/111
 class TextCLIP(torch.nn.Module):
@@ -32,7 +29,18 @@ class TextCLIP(torch.nn.Module):
             word_emb = self.model.ln_final(word_emb).permute(1, 0, 2).float()
             enctxt = self.model.encode_text(text).float()
         return enctxt, word_emb
-clip_model = TextCLIP(clip_model)
+
+def load_clip_model():
+    """Load CLIP model (called in __main__ only)"""
+    global clip_model
+    print("  [0] Loading CLIP model...", flush=True)
+    clip_model_raw, clip_preprocess = clip.load("ViT-B/32", device=torch.device('cuda'), jit=False)
+    clip.model.convert_weights(clip_model_raw)
+    clip_model_raw.eval()
+    for p in clip_model_raw.parameters():
+        p.requires_grad = False
+    clip_model = TextCLIP(clip_model_raw)
+    print("  ✓ CLIP model loaded", flush=True)
 
 def get_vqvae(args, is_upper_edit):
     if not is_upper_edit:
@@ -77,12 +85,15 @@ class MMM(torch.nn.Module):
         super().__init__()
         self.is_upper_edit = is_upper_edit
 
-
+        print("  [2a] Initializing MMM...", flush=True)
         args.dataname = args.dataset_name = 't2m'
 
+        print("  [2b] Creating VQVAE model...", flush=True)
         self.vqvae = get_vqvae(args, is_upper_edit)
+        print(f"  [2c] Loading VQVAE weights from {args.resume_pth}...", flush=True)
         ckpt = torch.load(args.resume_pth, map_location='cpu')
         self.vqvae.load_state_dict(ckpt['net'], strict=True)
+        print("  [2d] VQVAE weights loaded", flush=True)
         if is_upper_edit:
             class VQVAE_WRAPPER(torch.nn.Module):
                 def __init__(self, vqvae) :
@@ -92,14 +103,20 @@ class MMM(torch.nn.Module):
                 def forward(self, *args, **kwargs):
                     return self.vqvae(*args, **kwargs)
             self.vqvae = VQVAE_WRAPPER(self.vqvae)
+        print("  [2e] Moving VQVAE to GPU...", flush=True)
         self.vqvae.eval()
         self.vqvae.cuda()
 
+        print("  [2f] Creating Transformer model...", flush=True)
         self.maskdecoder = get_maskdecoder(args, self.vqvae, is_upper_edit)
+        print(f"  [2g] Loading Transformer weights from {args.resume_trans}...", flush=True)
         ckpt = torch.load(args.resume_trans, map_location='cpu')
         self.maskdecoder.load_state_dict(ckpt['trans'], strict=True)
+        print("  [2h] Transformer weights loaded", flush=True)
+        print("  [2i] Moving Transformer to GPU...", flush=True)
         self.maskdecoder.eval()
         self.maskdecoder.cuda()
+        print("  [2j] MMM initialization complete!", flush=True)
 
     def forward(self, text, lengths=-1, rand_pos=True):
         b = len(text)
@@ -108,7 +125,7 @@ class MMM(torch.nn.Module):
         index_motion = self.maskdecoder(feat_clip_text, word_emb, type="sample", m_length=lengths, rand_pos=rand_pos, if_test=False)
 
         m_token_length = torch.ceil((lengths)/4).int()
-        pred_pose_all = torch.zeros((b, 196, 263)).cuda()
+        pred_pose_all = torch.zeros((b, 196, 272)).cuda()
         for k in range(b):
             pred_pose = self.vqvae(index_motion[k:k+1, :m_token_length[k]], type='decode')
             pred_pose_all[k:k+1, :int(lengths[k].item())] = pred_pose
@@ -216,7 +233,7 @@ class MMM(torch.nn.Module):
             pred_pose_concat = self.vqvae(all_tokens.unsqueeze(0), type='decode')
             
             trans_frame = num_transition_token*4
-            pred_pose = torch.zeros((b, 196, 263)).cuda()
+            pred_pose = torch.zeros((b, 196, 272)).cuda()
             current_point = 0
             for i in range(b):
                 if i == 0:
@@ -282,16 +299,50 @@ class MMM(torch.nn.Module):
     
 
 if __name__ == '__main__':
+    print("=" * 70, flush=True)
+    print("🚀 MMM Generate Script Starting...", flush=True)
+    print("=" * 70, flush=True)
+    
+    print("\n[0/6] Loading CLIP model...", flush=True)
+    load_clip_model()
+    
+    print("\n[1/6] Parsing arguments...", flush=True)
     args = option_trans.get_args_parser()
+    print(f"  ✓ Text: '{args.text}'", flush=True)
+    print(f"  ✓ Length: {args.length} frames", flush=True)
 
 # python generate.py --resume-pth '/home/epinyoan/git/MaskText2Motion/T2M-BD/output/vq/2023-07-19-04-17-17_12_VQVAE_20batchResetNRandom_8192_32/net_last.pth' --resume-trans '/home/epinyoan/git/MaskText2Motion/T2M-BD/output/t2m/2023-10-12-10-11-15_HML3D_45_crsAtt1lyr_40breset_WRONG_THIS_20BRESET/net_last.pth' --text 'the person crouches and walks forward.' --length 156
 
+    print("\n[2/6] Loading MMM models (VQVAE + Transformer)...", flush=True)
     mmm = MMM(args).cuda()
+    print("  ✓ Models loaded on GPU", flush=True)
+    
+    print("\n[3/6] Generating motion...", flush=True)
     pred_pose = mmm([args.text], torch.tensor([args.length]).cuda(), rand_pos=False)
+    print(f"  ✓ Generated motion shape: {pred_pose.shape}", flush=True)
 
-    std = np.load('./exit/t2m-std.npy')
-    mean = np.load('./exit/t2m-mean.npy')
+    print("\n[4/6] Loading normalization stats...", flush=True)
+    std = np.load('./dataset/HumanML3D/std.npy')
+    mean = np.load('./dataset/HumanML3D/mean.npy')
+    print(f"  ✓ Loaded std/mean (shape: {std.shape})", flush=True)
+    
+    print("\n[5/6] Saving outputs...", flush=True)
     file_name = '_'.join(args.text.split(' '))+'_'+str(args.length)
-    visualize_2motions(pred_pose[0].detach().cpu().numpy(), std, mean, 't2m', args.length, save_path='./output/'+file_name+'.html')
+    
+    # Save 272-dim motion for BVH conversion
+    pred_pose_np = pred_pose[0].detach().cpu().numpy()
+    pred_pose_denorm = pred_pose_np * std + mean
+    npy_path = './output/'+file_name+'_272.npy'
+    np.save(npy_path, pred_pose_denorm[:args.length])
+    print(f"  ✓ Saved 272-dim motion: {npy_path}", flush=True)
+    
+    print("\n[6/6] Skipping HTML visualization (handled by API)...", flush=True)
+    # visualize_2motions(pred_pose[0].detach().cpu().numpy(), std, mean, 't2m', args.length, save_path='./output/'+file_name+'.html')
+    # HTML visualization skipped - API will handle this separately to avoid subprocess hanging
+    print(f"  ✓ Skipped HTML generation", flush=True)
+    
+    print("\n" + "=" * 70, flush=True)
+    print("✅ Generation complete!", flush=True)
+    print("=" * 70, flush=True)
 
 

@@ -11,8 +11,9 @@ import utils.utils_model as utils_model
 import utils.eval_trans as eval_trans
 from dataset import dataset_TM_eval
 import models.t2m_trans as trans
-from options.get_eval_option import get_opt
-from models.evaluator_wrapper import EvaluatorModelWrapper
+#from options.get_eval_option import get_opt
+#from models.evaluator_wrapper import EvaluatorModelWrapper
+from ms_evaluators import load_evaluator
 import warnings
 warnings.filterwarnings('ignore')
 from exit.utils import base_dir, init_save_folder
@@ -34,10 +35,12 @@ from utils.word_vectorizer import WordVectorizer
 w_vectorizer = WordVectorizer('./glove', 'our_vab')
 val_loader = dataset_TM_eval.DATALoader(args.dataname, True, 32, w_vectorizer)
 
-dataset_opt_path = 'checkpoints/kit/Comp_v6_KLD005/opt.txt' if args.dataname == 'kit' else 'checkpoints/t2m/Comp_v6_KLD005/opt.txt'
+#dataset_opt_path = 'checkpoints/kit/Comp_v6_KLD005/opt.txt' if args.dataname == 'kit' else 'checkpoints/t2m/Comp_v6_KLD005/opt.txt'
 
-wrapper_opt = get_opt(dataset_opt_path, torch.device('cuda'))
-eval_wrapper = EvaluatorModelWrapper(wrapper_opt)
+#UPDATE HERE
+#wrapper_opt = get_opt(dataset_opt_path, torch.device('cuda'))
+#eval_wrapper = EvaluatorModelWrapper(wrapper_opt)
+eval_wrapper = load_evaluator(torch.device('cuda'))
 
 ##### ---- Network ---- #####
 clip_model, clip_preprocess = clip.load("ViT-B/32", device=torch.device('cuda'), jit=False)  # Must set jit=False for training
@@ -111,15 +114,69 @@ repeat_time = 20
 
 from tqdm import tqdm
 for i in tqdm(range(repeat_time)):
-    pred_pose_eval, pose, m_length, clip_text, \
-    best_fid, best_iter, best_div, best_top1, best_top2, best_top3, best_matching, best_multi, writer, logger = eval_trans.evaluation_transformer(args.out_dir, val_loader, net, trans_encoder, logger, writer, 0, best_fid=1000, best_iter=0, best_div=100, best_top1=0, best_top2=0, best_top3=0, best_matching=100, clip_model=clip_model, eval_wrapper=eval_wrapper, dataname=args.dataname, save = False, num_repeat=11, rand_pos=True)
-    fid.append(best_fid)
-    div.append(best_div)
-    top1.append(best_top1)
-    top2.append(best_top2)
-    top3.append(best_top3)
-    matching.append(best_matching)
-    multi.append(best_multi)
+
+    if args.resume_trans is None:
+        # -----------------------------------------
+        # RUN **VQ-VAE ONLY** EVALUATION
+        # -----------------------------------------
+        print("Running VQ-VAE reconstruction-only evaluation")
+
+        best_fid, best_iter, best_div, best_top1, best_top2, best_top3, \
+        best_matching, writer, logger = \
+            eval_trans.evaluation_vqvae(
+                out_dir=args.out_dir,
+                val_loader=val_loader,
+                net=net,
+                logger=logger,
+                writer=writer,
+                nb_iter=i,
+                best_fid=1000,
+                best_iter=0,
+                best_div=100,
+                best_top1=0,
+                best_top2=0,
+                best_top3=0,
+                best_matching=100,
+                eval_wrapper=eval_wrapper,
+                draw=False,
+                save=False
+            )
+
+        fid.append(best_fid)
+        div.append(best_div)
+        top1.append(best_top1)
+        top2.append(best_top2)
+        top3.append(best_top3)
+        matching.append(best_matching)
+        multi.append(0.0)   # VQ-VAE does NOT compute multimodality
+
+    else:
+        # -----------------------------------------
+        # RUN FULL T2M (Transformer + VQVAE)
+        # -----------------------------------------
+        print("Running FULL T2M evaluation (Transformer + VQVAE)")
+
+        pred_pose_eval, pose, m_length, clip_text, \
+        best_fid, best_iter, best_div, best_top1, best_top2, best_top3, \
+        best_matching, best_multi, writer, logger = \
+            eval_trans.evaluation_transformer(
+                args.out_dir, val_loader, net, trans_encoder, logger, 
+                writer, i,
+                best_fid=1000, best_iter=0, best_div=100,
+                best_top1=0, best_top2=0, best_top3=0, best_matching=100,
+                clip_model=clip_model, eval_wrapper=eval_wrapper,
+                dataname=args.dataname, save=False,
+                num_repeat=11, rand_pos=True
+        )
+
+        fid.append(best_fid)
+        div.append(best_div)
+        top1.append(best_top1)
+        top2.append(best_top2)
+        top3.append(best_top3)
+        matching.append(best_matching)
+        multi.append(best_multi)
+
 
 print('final result:')
 print('fid: ', sum(fid)/repeat_time)

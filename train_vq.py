@@ -11,8 +11,9 @@ import options.option_vq as option_vq
 import utils.utils_model as utils_model
 from dataset import dataset_VQ, dataset_TM_eval
 import utils.eval_trans as eval_trans
-from options.get_eval_option import get_opt
-from models.evaluator_wrapper import EvaluatorModelWrapper
+#from options.get_eval_option import get_opt
+#from models.evaluator_wrapper import EvaluatorModelWrapper
+from ms_evaluators import load_evaluator
 import warnings
 warnings.filterwarnings('ignore')
 from utils.word_vectorizer import WordVectorizer
@@ -55,8 +56,11 @@ else :
 
 logger.info(f'Training on {args.dataname}, motions are with {args.nb_joints} joints')
 
-wrapper_opt = get_opt(dataset_opt_path, torch.device('cuda'))
-eval_wrapper = EvaluatorModelWrapper(wrapper_opt)
+#UPDATE HERE
+#eval wrapper = load evaluator
+#wrapper_opt = get_opt(dataset_opt_path, torch.device('cuda'))
+#eval_wrapper = EvaluatorModelWrapper(wrapper_opt)
+eval_wrapper = load_evaluator(torch.device('cuda'))
 
 
 ##### ---- Dataloader ---- #####
@@ -110,7 +114,35 @@ net.train()
 net.cuda()
 
 ##### ---- Optimizer & Scheduler ---- #####
-optimizer = optim.AdamW(net.parameters(), lr=args.lr, betas=(0.9, 0.99), weight_decay=args.weight_decay)
+# Stage 2 training: freeze encoder to preserve pretrained representations
+if args.freeze_encoder:
+    logger.info("=" * 50)
+    logger.info("Stage 2 Training: Freezing encoder...")
+    logger.info("Only training decoder and quantizer")
+    logger.info("=" * 50)
+    
+    # Freeze encoder parameters
+    for param in net.vqvae.encoder.parameters():
+        param.requires_grad = False
+    
+    # Only optimize decoder and quantizer with potentially different learning rates
+    trainable_params = [
+        {'params': net.vqvae.decoder.parameters(), 'lr': args.lr},
+        {'params': net.vqvae.quantizer.parameters(), 'lr': args.lr * 2}  # quantizer can learn faster
+    ]
+    optimizer = optim.AdamW(trainable_params, betas=(0.9, 0.99), weight_decay=args.weight_decay)
+    
+    # Log trainable parameters
+    total_params = sum(p.numel() for p in net.parameters())
+    trainable_params_count = sum(p.numel() for p in net.parameters() if p.requires_grad)
+    logger.info(f"Total parameters: {total_params:,}")
+    logger.info(f"Trainable parameters: {trainable_params_count:,} ({100*trainable_params_count/total_params:.1f}%)")
+    logger.info(f"Frozen parameters: {total_params - trainable_params_count:,} ({100*(total_params - trainable_params_count)/total_params:.1f}%)")
+else:
+    # Stage 1: train all parameters (encoder + decoder)
+    logger.info("Stage 1 Training: Training all parameters (encoder + decoder)")
+    optimizer = optim.AdamW(net.parameters(), lr=args.lr, betas=(0.9, 0.99), weight_decay=args.weight_decay)
+
 scheduler = torch.optim.lr_scheduler.MultiStepLR(optimizer, milestones=args.lr_scheduler, gamma=args.gamma)
   
 

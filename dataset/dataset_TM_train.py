@@ -36,7 +36,7 @@ class Text2MotionDataset(data.Dataset):
             radius = 4
             fps = 20
             self.max_motion_length = 26 if unit_length == 8 else 50
-            dim_pose = 263
+            dim_pose = 272
             kinematic_chain = paramUtil.t2m_kinematic_chain
         elif dataset_name == 'kit':
             self.data_root = './dataset/KIT-ML'

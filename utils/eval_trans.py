@@ -6,7 +6,7 @@ import torch
 from scipy import linalg
 
 # import visualization.plot_3d_global as plot_3d
-from utils.motion_process import recover_from_ric
+from utils.motion_process import recover_from_ric, recover_from_local_position
 from exit.utils import get_model, visualize_2motions, generate_src_mask
 from tqdm import tqdm
 
@@ -21,9 +21,12 @@ def tensorborad_add_video_xyz(writer, xyz, nb_iter, tag, nb_vis=4, title_batch=N
 
 @torch.no_grad()        
 def evaluation_vqvae(out_dir, val_loader, net, logger, writer, nb_iter, best_fid, best_iter, best_div, best_top1, best_top2, best_top3, best_matching, eval_wrapper, draw = True, save = True, savegif=False, savenpy=False) : 
+    #text_encoder, motion_encoder = eval_wrapper
+
     net.eval()
     nb_sample = 0
-    
+    mpjpe_list = []
+    perplexity_list = []
     draw_org = []
     draw_pred = []
     draw_text = []
@@ -42,7 +45,18 @@ def evaluation_vqvae(out_dir, val_loader, net, logger, writer, nb_iter, best_fid
         word_embeddings, pos_one_hots, caption, sent_len, motion, m_length, token, name = batch
 
         motion = motion.cuda()
-        et, em = eval_wrapper.get_co_embeddings(word_embeddings, pos_one_hots, sent_len, motion, m_length)
+        #et, em = eval_wrapper.get_co_embeddings(word_embeddings, pos_one_hots, sent_len, motion, m_length)
+        #et = text_encoder(word_embeddings, pos_one_hots, sent_len)
+        pose_length = torch.full((motion.shape[0],), motion.shape[1], device=motion.device)
+        em = eval_wrapper.encode_motion(motion, pose_length)
+
+
+        # no text semantics in VQVAE eval — use dummy vectors
+        # real text embedding
+        et = eval_wrapper.encode_text(caption)
+
+
+
         bs, seq = motion.shape[0], motion.shape[1]
 
         num_joints = 21 if motion.shape[-1] == 251 else 22
@@ -64,12 +78,72 @@ def evaluation_vqvae(out_dir, val_loader, net, logger, writer, nb_iter, best_fid
 
             pred_pose_eval[i:i+1,:m_length[i],:] = pred_pose
 
+            # -------------------------------
+            # MPJPE COMPUTATION (de-normalized)
+            # -------------------------------
+            num_joints = 22 if motion.shape[-1] == 272 else 21
+
+            # Ground-truth (de-normalize first)
+            #gt_norm = motion[i:i+1, :m_length[i]]  # (1, T, D)
+            #gt_denorm_np = val_loader.dataset.inv_transform(gt_norm.cpu().numpy())
+            #gt_denorm = torch.from_numpy(gt_denorm_np).float().cuda()
+            #gt_xyz = recover_from_ric(gt_denorm, num_joints)  # (1, T, J, 3)
+
+            # Prediction (de-normalize first)
+           # pred_norm = pred_pose_eval[i:i+1, :m_length[i]]  # (1, T, D)
+          #  pred_denorm_np = val_loader.dataset.inv_transform(pred_norm.cpu().numpy())
+         #   pred_denorm = torch.from_numpy(pred_denorm_np).float().cuda()
+         #   pred_xyz = recover_from_ric(pred_denorm, num_joints)  # (1, T, J, 3)
+
+            # L2 error per joint over all frames/joints
+         #   mpjpe_i = torch.norm(gt_xyz - pred_xyz, dim=-1).mean()  # scalar
+
+# Ground-truth (de-normalize first)
+            gt_norm = motion[i:i+1, :m_length[i]]  # (1, T, D)
+            gt_denorm_np = val_loader.dataset.inv_transform(gt_norm.cpu().numpy())
+            
+            # Prediction (de-normalize first)
+            pred_norm = pred_pose_eval[i:i+1, :m_length[i]]  # (1, T, D)
+            pred_denorm_np = val_loader.dataset.inv_transform(pred_norm.cpu().numpy())
+            
+            # ✅ Use correct recovery function based on motion dimension
+            if motion.shape[-1] == 272:
+                # MotionStreamer format - use recover_from_local_position
+                gt_xyz = recover_from_local_position(gt_denorm_np.squeeze(0), num_joints)
+                pred_xyz = recover_from_local_position(pred_denorm_np.squeeze(0), num_joints)
+                # Convert to tensors
+                gt_xyz = torch.from_numpy(gt_xyz).float().cuda()
+                pred_xyz = torch.from_numpy(pred_xyz).float().cuda()
+            else:
+                # Standard HumanML3D format - use recover_from_ric
+                gt_denorm = torch.from_numpy(gt_denorm_np).float().cuda()
+                pred_denorm = torch.from_numpy(pred_denorm_np).float().cuda()
+                gt_xyz = recover_from_ric(gt_denorm, num_joints)
+                pred_xyz = recover_from_ric(pred_denorm, num_joints)
+
+            # L2 error per joint over all frames/joints
+            mpjpe_i = torch.norm(gt_xyz - pred_xyz, dim=-1).mean()  # scalar
+            mpjpe_list.append(mpjpe_i.item())
+            perplexity_list.append(perplexity.item())
+
+
+            
+
             # if i < min(4, bs):
             #     draw_org.append(pose_xyz)
             #     draw_pred.append(pred_xyz)
             #     draw_text.append(caption[i])
 
-        et_pred, em_pred = eval_wrapper.get_co_embeddings(word_embeddings, pos_one_hots, sent_len, pred_pose_eval, m_length)
+        #et_pred, em_pred = eval_wrapper.get_co_embeddings(word_embeddings, pos_one_hots, sent_len, pred_pose_eval, m_length)
+        #        em_pred = motion_encoder(pred_pose_eval, m_length)
+   # Predicted motion embedding
+        pred_len = torch.full((pred_pose_eval.shape[0],), pred_pose_eval.shape[1], device=pred_pose_eval.device)
+        em_pred = eval_wrapper.encode_motion(pred_pose_eval, pred_len)
+
+
+        # Dummy predicted text embedding
+        et_pred = eval_wrapper.encode_text(caption)
+
 
         motion_pred_list.append(em_pred)
         motion_annotation_list.append(em)
@@ -98,8 +172,13 @@ def evaluation_vqvae(out_dir, val_loader, net, logger, writer, nb_iter, best_fid
     matching_score_pred = matching_score_pred / nb_sample
 
     fid = calculate_frechet_distance(gt_mu, gt_cov, mu, cov)
+    mpjpe = float(np.mean(mpjpe_list)) if len(mpjpe_list) > 0 else 0.0
+    perplexity_mean = np.mean(perplexity_list)
 
-    msg = f"--> \t Eva. Iter {nb_iter} :, FID. {fid:.4f}, Diversity Real. {diversity_real:.4f}, Diversity. {diversity:.4f}, R_precision_real. {R_precision_real}, R_precision. {R_precision}, matching_score_real. {matching_score_real}, matching_score_pred. {matching_score_pred}"
+    logger.info(f"VQVAE MPJPE: {mpjpe:.4f}")
+
+
+    msg = f"--> \t Eva. Iter {nb_iter} :, FID. {fid:.4f}, Diversity Real. {diversity_real:.4f}, Diversity. {diversity:.4f}, R_precision_real. {R_precision_real}, R_precision. {R_precision}, matching_score_real. {matching_score_real}, matching_score_pred. {matching_score_pred}, MPJPE. {mpjpe:.4f}, Perplexity. {perplexity_mean:.4f}"
     logger.info(msg)
     
     if draw:
@@ -109,7 +188,8 @@ def evaluation_vqvae(out_dir, val_loader, net, logger, writer, nb_iter, best_fid
         writer.add_scalar('./Test/top2', R_precision[1], nb_iter)
         writer.add_scalar('./Test/top3', R_precision[2], nb_iter)
         writer.add_scalar('./Test/matching_score', matching_score_pred, nb_iter)
-
+        writer.add_scalar('./Test/perplexity', perplexity_mean, nb_iter)
+        writer.add_scalar('./Test/MPJPE', mpjpe, nb_iter)
     
         # if nb_iter % 5000 == 0 : 
         #     for ii in range(4):
@@ -165,8 +245,12 @@ def evaluation_vqvae(out_dir, val_loader, net, logger, writer, nb_iter, best_fid
     return best_fid, best_iter, best_div, best_top1, best_top2, best_top3, best_matching, writer, logger
 
 
+
 @torch.no_grad()        
 def evaluation_transformer(out_dir, val_loader, net, trans, logger, writer, nb_iter, best_fid, best_iter, best_div, best_top1, best_top2, best_top3, best_matching, clip_model, eval_wrapper, dataname='t2m', draw = True, save = True, savegif=False, num_repeat=1, rand_pos=False, CFG=-1) : 
+    #text_encoder, motion_encoder = eval_wrapper
+
+
     if num_repeat < 0:
         is_avg_all = True
         num_repeat = -num_repeat
@@ -182,6 +266,7 @@ def evaluation_transformer(out_dir, val_loader, net, trans, logger, writer, nb_i
     draw_text = []
     draw_text_pred = []
 
+    mpjpe_list = []
     motion_annotation_list = []
     motion_pred_list = []
     motion_multimodality = []
@@ -231,22 +316,80 @@ def evaluation_transformer(out_dir, val_loader, net, trans, logger, writer, nb_i
             #     cur_len = pred_pose.shape[1]
 
             #     pred_len[k] = min(cur_len, seq)
-            #     pred_pose_eval[k:k+1, :cur_len] = pred_pose[:, :seq]
             # et_pred, em_pred = eval_wrapper.get_co_embeddings(word_embeddings, pos_one_hots, sent_len, pred_pose_eval, pred_len)
             ######################################################
             
             ######### [INFO] Eval by m_length
                 pred_pose = net(index_motion[k:k+1, :int(pred_tok_len[k].item())], type='decode')
-                pred_pose_eval[k:k+1, :int(pred_len[k].item())] = pred_pose
-            et_pred, em_pred = eval_wrapper.get_co_embeddings(word_embeddings, pos_one_hots, sent_len, pred_pose_eval, m_length)
+                #pred_pose_eval[k:k+1, :int(pred_len[k].item())] = pred_pose
+                cur_len = pred_pose.shape[1]
+                pred_pose_eval[k:k+1, :cur_len] = pred_pose
+
+                # Compute MPJPE for transformer (de-normalized)
+                num_joints = 22 if pose.shape[-1] == 272 else 21
+
+                # Ground truth
+            #    gt_norm = pose[k:k+1, :m_length[k]]  # (1, T, D)
+             #   gt_denorm_np = val_loader.dataset.inv_transform(gt_norm.cpu().numpy())
+              #  gt_denorm = torch.from_numpy(gt_denorm_np).float().cuda()
+               # gt_xyz = recover_from_ric(gt_denorm, num_joints)  # (1, T, J, 3)
+
+                # Prediction
+                #pred_norm = pred_pose_eval[k:k+1, :m_length[k]]  # (1, T, D)
+                #pred_denorm_np = val_loader.dataset.inv_transform(pred_norm.cpu().numpy())
+                #pred_denorm = torch.from_numpy(pred_denorm_np).float().cuda()
+                #pred_xyz = recover_from_ric(pred_denorm, num_joints)  # (1, T, J, 3)
+
+                # Ground truth
+                gt_norm = pose[k:k+1, :m_length[k]]  # (1, T, D)
+                gt_denorm_np = val_loader.dataset.inv_transform(gt_norm.cpu().numpy())
+                
+                # Prediction
+                pred_norm = pred_pose_eval[k:k+1, :m_length[k]]  # (1, T, D)
+                pred_denorm_np = val_loader.dataset.inv_transform(pred_norm.cpu().numpy())
+                
+                # ✅ Use correct recovery function based on motion dimension
+                if pose.shape[-1] == 272:
+                    gt_xyz = recover_from_local_position(gt_denorm_np.squeeze(0), num_joints)
+                    pred_xyz = recover_from_local_position(pred_denorm_np.squeeze(0), num_joints)
+                    gt_xyz = torch.from_numpy(gt_xyz).float().cuda()
+                    pred_xyz = torch.from_numpy(pred_xyz).float().cuda()
+                else:
+                    gt_denorm = torch.from_numpy(gt_denorm_np).float().cuda()
+                    pred_denorm = torch.from_numpy(pred_denorm_np).float().cuda()
+                    gt_xyz = recover_from_ric(gt_denorm, num_joints)
+                    pred_xyz = recover_from_ric(pred_denorm, num_joints)
+
+                mpjpe_i = torch.norm(gt_xyz - pred_xyz, dim=-1).mean()
+
+               # mpjpe_i = torch.norm(gt_xyz - pred_xyz, dim=-1).mean()
+                mpjpe_list.append(mpjpe_i.item())
+
+
+                # UPDATE HERE
+
+                
+            #et_pred, em_pred = eval_wrapper.get_co_embeddings(word_embeddings, pos_one_hots, sent_len, pred_pose_eval, m_length)
+            pred_len = torch.full((pred_pose_eval.shape[0],), pred_pose_eval.shape[1], device=pred_pose_eval.device)
+            em_pred = eval_wrapper.encode_motion(pred_pose_eval, pred_len)
+            et_pred = eval_wrapper.encode_text(clip_text)
+            
+
+
             ######################################################
 
             motion_multimodality_batch.append(em_pred.reshape(bs, 1, -1))
             
             if i == 0 or is_avg_all:
                 pose = pose.cuda().float()
-                
-                et, em = eval_wrapper.get_co_embeddings(word_embeddings, pos_one_hots, sent_len, pose, m_length)
+                # UPDATE HERE
+                pose_length = torch.full((pose.shape[0],), pose.shape[1], device=pose.device)
+                em = eval_wrapper.encode_motion(pose, pose_length)
+                # real text embedding
+                et = eval_wrapper.encode_text(clip_text)
+
+
+
                 motion_annotation_list.append(em)
                 motion_pred_list.append(em_pred)
 
@@ -283,6 +426,9 @@ def evaluation_transformer(out_dir, val_loader, net, trans, logger, writer, nb_i
     matching_score_real = matching_score_real / nb_sample
     matching_score_pred = matching_score_pred / nb_sample
 
+    mpjpe = np.mean(mpjpe_list)
+    logger.info(f"Transformer MPJPE: {mpjpe:.4f}")
+
     multimodality = 0
     motion_multimodality = torch.cat(motion_multimodality, dim=0).cpu().numpy()
     if num_repeat > 1:
@@ -298,7 +444,8 @@ def evaluation_transformer(out_dir, val_loader, net, trans, logger, writer, nb_i
                 R_precision. {R_precision}, \n\
                 matching_score_real. {matching_score_real}, \n\
                 matching_score_pred. {matching_score_pred}, \n\
-                multimodality. {multimodality:.4f}"
+                multimodality. {multimodality:.4f}, \n\
+                MPJPE. {mpjpe:.4f}"
     logger.info(msg)
     
     
@@ -433,7 +580,6 @@ def evaluation_transformer_uplow(out_dir, val_loader, net, trans, logger, writer
             #     cur_len = pred_pose.shape[1]
 
             #     pred_len[k] = min(cur_len, seq)
-            #     pred_pose_eval[k:k+1, :cur_len] = pred_pose[:, :seq]
             # et_pred, em_pred = eval_wrapper.get_co_embeddings(word_embeddings, pos_one_hots, sent_len, pred_pose_eval, pred_len)
             ######################################################
             
@@ -443,17 +589,30 @@ def evaluation_transformer_uplow(out_dir, val_loader, net, trans, logger, writer
                     target_lower[k:k+1, :int(pred_tok_len[k].item()), None]
                 ], axis=-1)
                 pred_pose = net(all_tokens, type='decode')
-                pred_pose_eval[k:k+1, :int(pred_len[k].item())] = pred_pose
+                #pred_pose_eval[k:k+1, :int(pred_len[k].item())] = pred_pose
+                cur_len = pred_pose.shape[1]
+                pred_pose_eval[k:k+1, :cur_len] = pred_pose
+
             pred_pose_eval[..., HML_LOWER_BODY_MASK] = pose_lower
-            et_pred, em_pred = eval_wrapper.get_co_embeddings(word_embeddings, pos_one_hots, sent_len, pred_pose_eval, m_length)
-            ######################################################
+            pred_len = torch.full((pred_pose_eval.shape[0],), pred_pose_eval.shape[1], device=pred_pose_eval.device)
+            em_pred = eval_wrapper.encode_motion(pred_pose_eval, pred_len)
+            ################## real text embedding ####################################
+            et_pred = eval_wrapper.encode_text(clip_text)
+
 
             motion_multimodality_batch.append(em_pred.reshape(bs, 1, -1))
             
             if i == 0:
                 
                 
-                et, em = eval_wrapper.get_co_embeddings(word_embeddings, pos_one_hots, sent_len, pose, m_length)
+                #et, em = eval_wrapper.get_co_embeddings(word_embeddings, pos_one_hots, sent_len, pose, m_length)
+                #em = eval_wrapper.encode_motion(pose, m_length)
+                pose_length = torch.full((pose.shape[0],), pose.shape[1], device=pose.device)
+                em = eval_wrapper.encode_motion(pose, pose_length)
+
+
+                # real text embedding
+                et = eval_wrapper.encode_text(clip_text)
                 motion_annotation_list.append(em)
                 motion_pred_list.append(em_pred)
 
@@ -566,6 +725,7 @@ def evaluation_transformer_uplow(out_dir, val_loader, net, trans, logger, writer
 
 @torch.no_grad()        
 def evaluation_transformer_test(out_dir, val_loader, net, trans, logger, writer, nb_iter, best_fid, best_iter, best_div, best_top1, best_top2, best_top3, best_matching, best_multi, clip_model, eval_wrapper, draw = True, save = True, savegif=False, savenpy=False) : 
+    #text_encoder, motion_encoder = eval_wrapper
 
     trans.eval()
     nb_sample = 0
@@ -585,6 +745,10 @@ def evaluation_transformer_test(out_dir, val_loader, net, trans, logger, writer,
     matching_score_pred = 0
 
     nb_sample = 0
+
+    mpjpe_list = []
+
+
     
     for batch in val_loader:
 
@@ -625,14 +789,24 @@ def evaluation_transformer_test(out_dir, val_loader, net, trans, logger, writer,
                             draw_text_pred.append(clip_text[k])
                             draw_name.append(name[k])
 
-            et_pred, em_pred = eval_wrapper.get_co_embeddings(word_embeddings, pos_one_hots, sent_len, pred_pose_eval, pred_len)
+            pred_seq_len = torch.full((bs,), pred_pose_eval.shape[1], device=pred_pose_eval.device)
+            em_pred = eval_wrapper.encode_motion(pred_pose_eval, pred_seq_len)
+
 
             motion_multimodality_batch.append(em_pred.reshape(bs, 1, -1))
             
             if i == 0:
                 pose = pose.cuda().float()
                 
-                et, em = eval_wrapper.get_co_embeddings(word_embeddings, pos_one_hots, sent_len, pose, m_length)
+                #em = eval_wrapper.encode_motion(pose, m_length)
+                pose_length = torch.full((pose.shape[0],), pose.shape[1], device=pose.device)
+                em = eval_wrapper.encode_motion(pose, pose_length)
+
+
+                # real text embedding
+                et = eval_wrapper.encode_text(clip_text)
+
+
                 motion_annotation_list.append(em)
                 motion_pred_list.append(em_pred)
 
@@ -677,6 +851,10 @@ def evaluation_transformer_test(out_dir, val_loader, net, trans, logger, writer,
     multimodality = 0
     motion_multimodality = torch.cat(motion_multimodality, dim=0).cpu().numpy()
     multimodality = calculate_multimodality(motion_multimodality, 10)
+
+    mpjpe = np.mean(mpjpe_list)
+    logger.info(f"MPJPE: {mpjpe:.4f}")
+
 
     fid = calculate_frechet_distance(gt_mu, gt_cov, mu, cov)
 

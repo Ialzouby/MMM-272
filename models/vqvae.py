@@ -22,7 +22,8 @@ class VQVAE_251(nn.Module):
         self.code_dim = code_dim
         self.num_code = nb_code
         self.quant = args.quantizer
-        output_dim = 251 if args.dataname == 'kit' else 263
+        #output_dim = 251 if args.dataname == 'kit' else 263
+        output_dim = 272
         self.encoder = Encoder(output_dim, output_emb_width, down_t, stride_t, width, depth, dilation_growth_rate, activation=activation, norm=norm)
         
         # Transformer Encoder
@@ -98,7 +99,7 @@ class VQVAE_251(nn.Module):
         # x_encoder = x_encoder.reshape(x_in.shape[0], -1, int(x_in.shape[2]/4))
 
         x_encoder = self.encoder(x_in)
-        
+
         ## quantization
         x_quantized, loss, perplexity  = self.quantizer(x_encoder)
 

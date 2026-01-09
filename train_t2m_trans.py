@@ -17,7 +17,8 @@ from dataset import dataset_TM_eval
 from dataset import dataset_tokenize
 import models.t2m_trans as trans
 from options.get_eval_option import get_opt
-from models.evaluator_wrapper import EvaluatorModelWrapper
+#from models.evaluator_wrapper import EvaluatorModelWrapper
+from Evaluator_272.ms_compat_wrapper import MSCompatibilityWrapper
 import warnings
 warnings.filterwarnings('ignore')
 from exit.utils import get_model, visualize_2motions
@@ -53,10 +54,15 @@ from utils.word_vectorizer import WordVectorizer
 w_vectorizer = WordVectorizer('./glove', 'our_vab')
 val_loader = dataset_TM_eval.DATALoader(args.dataname, False, 32, w_vectorizer)
 
-dataset_opt_path = 'checkpoints/kit/Comp_v6_KLD005/opt.txt' if args.dataname == 'kit' else 'checkpoints/t2m/Comp_v6_KLD005/opt.txt'
+#dataset_opt_path = 'checkpoints/kit/Comp_v6_KLD005/opt.txt' if args.dataname == 'kit' else 'checkpoints/t2m/Comp_v6_KLD005/opt.txt'
 
-wrapper_opt = get_opt(dataset_opt_path, torch.device('cuda'))
-eval_wrapper = EvaluatorModelWrapper(wrapper_opt)
+#wrapper_opt = get_opt(dataset_opt_path, torch.device('cuda'))
+#eval_wrapper = EvaluatorModelWrapper(wrapper_opt)
+
+from ms_evaluators import load_evaluator
+
+# Load MotionStreamer evaluator instead of HumanML3D evaluator
+eval_wrapper = load_evaluator(torch.device('cuda'))
 
 ##### ---- Network ---- #####
 clip_model, clip_preprocess = clip.load("ViT-B/32", device=torch.device('cuda'), jit=False)  # Must set jit=False for training

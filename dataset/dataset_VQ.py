@@ -20,7 +20,7 @@ class VQMotionDataset(data.Dataset):
             self.text_dir = pjoin(self.data_root, 'texts')
             self.joints_num = 22
             self.max_motion_length = 196
-            self.meta_dir = 'checkpoints/t2m/VQVAEV3_CB1024_CMT_H1024_NRES3/meta'
+            self.meta_dir = './dataset/HumanML3D'
 
         elif dataset_name == 'kit':
             self.data_root = './dataset/KIT-ML'

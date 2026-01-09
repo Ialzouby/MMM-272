@@ -1,6 +1,32 @@
 import torch
 from utils.quaternion import quaternion_to_cont6d, qrot, qinv
 
+import numpy as np
+import torch
+
+def rotation_6d_to_matrix(d6):
+    """Convert 6D rotation to 3x3 rotation matrix."""
+    if isinstance(d6, np.ndarray):
+        d6 = torch.from_numpy(d6)
+    
+    a1, a2 = d6[..., :3], d6[..., 3:6]
+    
+    # Gram-Schmidt orthogonalization
+    b1 = a1 / torch.norm(a1, dim=-1, keepdim=True)
+    b2 = a2 - torch.sum(b1 * a2, dim=-1, keepdim=True) * b1
+    b2 = b2 / torch.norm(b2, dim=-1, keepdim=True)
+    b3 = torch.cross(b1, b2, dim=-1)
+    
+    return torch.stack([b1, b2, b3], dim=-1)
+
+
+def accumulate_rotations(relative_rotations):
+    """Accumulate relative rotations to global rotations."""
+    R_total = [relative_rotations[0]]
+    for R_rel in relative_rotations[1:]:
+        R_total.append(np.matmul(R_rel, R_total[-1]))
+    return np.array(R_total)
+
 def recover_root_rot_pos(data):
     rot_vel = data[..., 0]
     r_rot_ang = torch.zeros_like(rot_vel).to(data.device)
@@ -21,6 +47,57 @@ def recover_root_rot_pos(data):
 
     r_pos[..., 1] = data[..., 3]
     return r_rot_quat, r_pos
+
+
+def recover_from_local_position(final_x, njoint):
+
+    if final_x.ndim == 3:
+        bs, nfrm, _ = final_x.shape
+        is_batched = True
+    else:
+        nfrm, _ = final_x.shape
+        bs = 1
+        is_batched = False
+        final_x = final_x.reshape(1, *final_x.shape)
+
+    
+    positions_no_heading = final_x[:,:,8:8+3*njoint].reshape(bs, nfrm, njoint, 3) 
+    velocities_root_xy_no_heading = final_x[:,:,:2] 
+    global_heading_diff_rot = final_x[:,:,2:8] 
+
+   
+    positions_with_heading = []
+    for b in range(bs):
+        
+        global_heading_rot = accumulate_rotations(rotation_6d_to_matrix(torch.from_numpy(global_heading_diff_rot[b])).numpy())
+        inv_global_heading_rot = np.transpose(global_heading_rot, (0, 2, 1))
+        
+        
+        curr_pos_with_heading = np.matmul(np.repeat(inv_global_heading_rot[:, None,:, :], njoint, axis=1), 
+                                        positions_no_heading[b][...,None]).squeeze(-1)
+
+        
+        velocities_root_xyz_no_heading = np.zeros((velocities_root_xy_no_heading[b].shape[0], 3))
+        velocities_root_xyz_no_heading[:, 0] = velocities_root_xy_no_heading[b, :, 0]
+        velocities_root_xyz_no_heading[:, 2] = velocities_root_xy_no_heading[b, :, 1]
+        velocities_root_xyz_no_heading[1:, :] = np.matmul(inv_global_heading_rot[:-1], 
+                                                         velocities_root_xyz_no_heading[1:, :,None]).squeeze(-1)
+
+        root_translation = np.cumsum(velocities_root_xyz_no_heading, axis=0)
+
+        
+        curr_pos_with_heading[:, :, 0] += root_translation[:, 0:1]
+        curr_pos_with_heading[:, :, 2] += root_translation[:, 2:]
+        
+        positions_with_heading.append(curr_pos_with_heading)
+
+    positions_with_heading = np.stack(positions_with_heading, axis=0)
+
+    if not is_batched:
+        positions_with_heading = positions_with_heading.squeeze(0)
+
+    return positions_with_heading
+
 
 
 def recover_from_rot(data, joints_num, skeleton):

@@ -26,8 +26,8 @@ class VQMotionDataset(data.Dataset):
             radius = 4
             fps = 20
             self.max_motion_length = 196
-            self.dim_pose = 263
-            self.meta_dir = 'checkpoints/t2m/VQVAEV3_CB1024_CMT_H1024_NRES3/meta'
+            self.dim_pose = 272
+            self.meta_dir = './dataset/HumanML3D'
             #kinematic_chain = paramUtil.t2m_kinematic_chain
         elif dataset_name == 'kit':
             self.data_root = './dataset/KIT-ML'
@@ -38,7 +38,7 @@ class VQMotionDataset(data.Dataset):
             fps = 12.5
             self.dim_pose = 251
             self.max_motion_length = 196
-            self.meta_dir = 'checkpoints/kit/VQVAEV3_CB1024_CMT_H1024_NRES3/meta'
+            self.meta_dir = './dataset/KIT-ML'
             #kinematic_chain = paramUtil.kit_kinematic_chain
         
         joints_num = self.joints_num

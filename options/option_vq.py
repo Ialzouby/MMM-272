@@ -42,6 +42,7 @@ def get_args_parser():
     ## resume
     parser.add_argument("--resume-pth", type=str, default=None, help='resume pth for VQ')
     parser.add_argument("--resume-gpt", type=str, default=None, help='resume pth for GPT')
+    parser.add_argument("--freeze-encoder", action='store_true', help='freeze encoder for stage 2 training (train only decoder and quantizer)')
     
     
     ## output directory 
