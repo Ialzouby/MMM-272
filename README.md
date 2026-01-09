@@ -18,12 +18,27 @@ If our project is helpful for your research, please consider citing :
 ```
 ## Update
 
+📢 **Jan/9/26** - Released **272-dim joint representation** version (see below) <br>
 📢 June/25/25 - Our new paper ([MaskControl (ControlMM)](https://www.ekkasit.com/ControlMM-page/)) is accepted at ICCV 2025  <br>
 📢 June/22/25 - Released code for adding control to MMM ([MaskControl (ControlMM)](https://www.ekkasit.com/ControlMM-page/))<br>
 📢 July/2/24 - Our new paper ([BAMM](https://exitudio.github.io/BAMM-page/)) is accepted at ECCV 2024  <br>
 📢 June/10/24 - Update pretrain model with FID. 0.070 (using batchsize 128)<br>
 📢 June/8/24 - Interactive demo is live at [huggingface](https://huggingface.co/spaces/samadi10/MMM-Demo) <br>
 📢 June/3/24 - Fix generation bugs & add download script & update pretrain model with 2 local layers (better score than reported in the paper)
+
+---
+
+## 272-Dim Joint Representation
+
+We provide a version of MMM trained on 272-dimensional joint representation (22 joints × 12 features + 4 root features).
+
+| Resource | Link |
+|----------|------|
+| 272-Dim VQVAE | [Download](PLACEHOLDER_VQVAE_LINK) |
+| 272-Dim Full Model | [Download](PLACEHOLDER_FULL_MODEL_LINK) |
+| 272-Dim Dataset | [Download](PLACEHOLDER_DATA_LINK) |
+
+---
 
 ## Getting Started
 ### 1. Setup Env
